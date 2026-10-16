@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -102,11 +103,23 @@ func install(args []string) error {
 	src := exeDir()
 	if !strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) {
 		stopService(m)
+		// The tray of the old build runs from there too, and its file cannot
+		// be replaced while it does (the PC, 2026-10-16: "rename … Access is
+		// denied"). The new build's window starts a tray of its own.
+		stopOthers(filepath.Join(dst, "vkturn.exe"))
+		for _, f := range shipped {
+			os.Remove(filepath.Join(dst, f+".old")) // what an earlier update set aside
+		}
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return err
 		}
 		for _, f := range shipped {
 			if err := copyFile(filepath.Join(src, f), filepath.Join(dst, f)); err != nil {
+				// The build that was there runs on rather than nothing.
+				if s, e := m.OpenService(serviceName); e == nil {
+					_ = s.Start()
+					s.Close()
+				}
 				return fmt.Errorf("%s: %w", f, err)
 			}
 		}
@@ -207,7 +220,46 @@ func copyFile(from, to string) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, to)
+	if err := os.Rename(tmp, to); err != nil {
+		// Still running (a window of another user's session): a running exe
+		// may be renamed, not replaced — set aside, removed by the next update.
+		if os.Rename(to, to+".old") != nil {
+			os.Remove(tmp)
+			return err
+		}
+		return os.Rename(tmp, to)
+	}
+	return nil
+}
+
+// stopOthers ends every process of exe but this one: the trays and windows
+// of the build being replaced, in any session.
+func stopOthers(exe string) {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(snap)
+	self := windows.GetCurrentProcessId()
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	for err = windows.Process32First(snap, &pe); err == nil; err = windows.Process32Next(snap, &pe) {
+		if pe.ProcessID == self || !strings.EqualFold(windows.UTF16ToString(pe.ExeFile[:]), "vkturn.exe") {
+			continue
+		}
+		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pe.ProcessID)
+		if err != nil {
+			continue
+		}
+		buf := make([]uint16, windows.MAX_PATH)
+		n := uint32(len(buf))
+		if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) == nil && strings.EqualFold(windows.UTF16ToString(buf[:n]), exe) {
+			if windows.TerminateProcess(h, 0) == nil {
+				windows.WaitForSingleObject(h, 3000)
+			}
+		}
+		windows.CloseHandle(h)
+	}
 }
 
 // writeToken makes the token once and lets users (and those of earlier

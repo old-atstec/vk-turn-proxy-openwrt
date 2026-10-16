@@ -51,10 +51,11 @@ const (
 // physNet is the network the computer is on: the default route that is not
 // ours.
 type physNet struct {
-	Index int
-	Name  string
-	ID    string       // changes with the network: interface, gateway, addresses
-	DNS   []netip.Addr // its resolvers, IPv4 first
+	Index   int
+	Name    string
+	ID      string // changes with the network: interface, gateway, addresses
+	Gateway netip.Addr
+	DNS     []netip.Addr // its resolvers, IPv4 first
 }
 
 // platform is what only the operating system does (netcfg_windows.go; a
@@ -63,8 +64,10 @@ type platform interface {
 	physical() (physNet, bool)
 	tunIndex() (int, error)
 	configure(idx int, addr netip.Prefix, mtu int) error
-	addRoute(idx int, p netip.Prefix) error
+	addRoute(idx int, p netip.Prefix) error // on-link, into the adapter
 	delRoute(idx int, p netip.Prefix) error
+	addRouteVia(idx int, p netip.Prefix, gw netip.Addr) error // the physical network's
+	delRouteVia(idx int, p netip.Prefix, gw netip.Addr) error
 	setDNSPolicy(server netip.Addr) error
 	clearDNSPolicy() error
 	flushDNS()
@@ -109,6 +112,8 @@ type tunnel struct {
 	dns       *interceptor
 	routes    *routeTable
 	listsBusy bool
+	bypass    []netip.Prefix // installed through bypassOn's gateway
+	bypassOn  physNet
 }
 
 func newTunnel(plat platform, dirs Dirs, daemon string, lg *logRing) *tunnel {
@@ -351,8 +356,9 @@ func (t *tunnel) configure(s Settings) error {
 		static = append(s.StaticRoutes(),
 			// IPv6 into the tunnel too, where WireGuard drops it (its peer
 			// takes 0.0.0.0/0 only): the programs fall back to IPv4 instead
-			// of going past the tunnel over IPv6.
-			netip.MustParsePrefix("::/1"), netip.MustParsePrefix("8000::/1"))
+			// of going past the tunnel over IPv6. A /0 for the reason the
+			// IPv4 one is (StaticRoutes).
+			netip.MustParsePrefix("::/0"))
 	case ModeSubnets:
 		static = s.StaticRoutes()
 	case ModeDomains:
@@ -371,6 +377,10 @@ func (t *tunnel) configure(s Settings) error {
 		added++
 	}
 	t.logf("the adapter %d: %s, mtu %d, %d route(s)", idx, s.TunnelPrefix(), s.MTU, added)
+	t.mu.Lock()
+	phys, physOK := t.phys, t.physOK
+	t.mu.Unlock()
+	t.moveBypass(s, phys, physOK)
 
 	if s.Mode != ModeSubnets {
 		pol := t.policy(s, match)
@@ -397,6 +407,41 @@ func (t *tunnel) configure(s Settings) error {
 	}
 	t.mu.Unlock()
 	return nil
+}
+
+// moveBypass puts the routes past the adapter (Settings.BypassRoutes) on the
+// physical network p, taking them off the one they were on. They are routes
+// of the physical interface, not the adapter's: nothing takes them away for
+// us, so stop does (clearBypass).
+func (t *tunnel) moveBypass(s Settings, p physNet, ok bool) {
+	t.clearBypass()
+	want := s.BypassRoutes()
+	if len(want) == 0 || !ok || !p.Gateway.IsValid() {
+		return
+	}
+	var put []netip.Prefix
+	for _, r := range want {
+		if err := t.plat.addRouteVia(p.Index, r, p.Gateway); err != nil {
+			t.logf("route %s via %s: %v", r, p.Gateway, err)
+			continue
+		}
+		put = append(put, r)
+	}
+	t.mu.Lock()
+	t.bypass, t.bypassOn = put, p
+	t.mu.Unlock()
+}
+
+func (t *tunnel) clearBypass() {
+	t.mu.Lock()
+	rs, on := t.bypass, t.bypassOn
+	t.bypass = nil
+	t.mu.Unlock()
+	for _, r := range rs {
+		if err := t.plat.delRouteVia(on.Index, r, on.Gateway); err != nil {
+			t.logf("route %s via %s: %v", r, on.Gateway, err)
+		}
+	}
 }
 
 func hostPrefixes(as []netip.Addr) []netip.Prefix {
@@ -441,9 +486,13 @@ func (t *tunnel) watchNetwork(s Settings) {
 	changed := ok != t.physOK || p.ID != t.phys.ID
 	t.phys, t.physOK = p, ok
 	in := t.dns
+	configured := t.tunIdx != 0
 	t.mu.Unlock()
 	if !changed {
 		return
+	}
+	if configured {
+		t.moveBypass(s, p, ok)
 	}
 	if !ok {
 		t.logf("no network")
@@ -587,6 +636,7 @@ func (t *tunnel) stop(errMsg string) {
 	if t.routes != nil {
 		t.routes.reset()
 	}
+	t.clearBypass()
 	t.mu.Lock()
 	t.phase, t.cmd, t.tunIdx, t.status, t.state, t.statics = PhaseOff, nil, 0, nil, "", 0
 	t.mu.Unlock()

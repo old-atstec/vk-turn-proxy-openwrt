@@ -133,13 +133,25 @@ func (d *daemon) run(ctx context.Context) int {
 		log.Printf("the proxy's sockets: mark 0x%x, device %q", d.c.Fwmark, d.c.BindDevice)
 	}
 	installResolver(d.c.DNSServer)
+	// Before the proxy's first dial, and taken away after its last (the defer
+	// runs after shutdown's: the allocations are given back over the pins).
+	pins := newPinner(d.c.BindDevice)
+	if pins != nil {
+		proxy.SetDialHook(pins.hook)
+		defer func() { proxy.SetDialHook(nil); pins.close() }()
+	}
 	if d.stdin != nil {
 		var stop context.CancelFunc
 		ctx, stop = context.WithCancel(ctx)
 		defer stop()
 		d.appNet = newAppNetwork()
 		d.reconnect = make(chan struct{}, 1)
-		bind := func(dev string) error { return proxy.SetSocketOptions(d.c.Fwmark, dev) }
+		bind := func(dev string) error {
+			if pins != nil {
+				pins.move(dev)
+			}
+			return proxy.SetSocketOptions(d.c.Fwmark, dev)
+		}
 		go readAppCommands(d.stdin, d.appNet, d.reconnect, bind, stop)
 	}
 	if d.c.CPUAffinity != 0 {
@@ -508,6 +520,11 @@ func (d *daemon) serve(ctx context.Context) int {
 			log.Print("stopping")
 			d.printStats()
 			return 0
+		case <-d.dev.Wait():
+			// WireGuard closes itself when the tun fails under it (on Windows
+			// wintun's "Send ring corrupt", and the adapter goes with it): the
+			// sessions would stay up and the status "up" over no tunnel at all.
+			return d.fail("wireguard: the tun device %s failed and WireGuard closed — see the line before", d.c.Iface)
 		case s := <-sig:
 			if isProfileSignal(s) {
 				d.profile()

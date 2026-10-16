@@ -164,25 +164,27 @@ func TestTheTunnelInTheAllMode(t *testing.T) {
 	}
 	defer tn.Stop()
 	waitFor(t, "running", 5*time.Second, func() bool { return tn.View().Phase == PhaseRunning })
-	for _, r := range []string{"::/1", "8000::/1"} {
-		if !fp.hasRoute(r) {
-			t.Errorf("no %s", r)
-		}
+	// The adapter: the two defaults and nothing else (StaticRoutes).
+	fp.mu.Lock()
+	if len(fp.routes) != 2 || !fp.routes[netip.MustParsePrefix("0.0.0.0/0")] || !fp.routes[netip.MustParsePrefix("::/0")] {
+		t.Errorf("the adapter's routes: %v", fp.routes)
 	}
-	covered := func(a string) bool {
+	fp.mu.Unlock()
+	// The local networks past it (bypass_lan by default), through the
+	// physical network's gateway.
+	via := func(a string) string {
 		fp.mu.Lock()
 		defer fp.mu.Unlock()
-		for p := range fp.routes {
+		for p, v := range fp.via {
 			if p.Contains(netip.MustParseAddr(a)) {
-				return true
+				return v
 			}
 		}
-		return false
+		return ""
 	}
-	// The local networks past it (bypass_lan by default), the rest in.
-	for a, want := range map[string]bool{"8.8.8.8": true, "203.0.113.9": true, "10.66.66.1": true, "192.168.1.1": false, "10.1.1.1": false} {
-		if covered(a) != want {
-			t.Errorf("%s routed: %v", a, !want)
+	for a, want := range map[string]string{"192.168.1.1": "if7 via 192.0.2.1", "10.1.1.1": "if7 via 192.0.2.1", "10.66.66.1": "", "8.8.8.8": ""} {
+		if got := via(a); got != want {
+			t.Errorf("%s past the tunnel: %q, want %q", a, got, want)
 		}
 	}
 	tn.mu.Lock()
@@ -190,6 +192,22 @@ func TestTheTunnelInTheAllMode(t *testing.T) {
 	tn.mu.Unlock()
 	if !all {
 		t.Fatal("the interceptor is not in the all mode")
+	}
+	// Another network: the routes past the tunnel move to its gateway.
+	fp.mu.Lock()
+	fp.net = physNet{Index: 8, Name: "Wi-Fi", ID: "if8/gw198.51.100.1/198.51.100.20", Gateway: netip.MustParseAddr("198.51.100.1")}
+	fp.mu.Unlock()
+	waitFor(t, "the bypass moved", 5*time.Second, func() bool { return via("192.168.1.1") == "if8 via 198.51.100.1" })
+	fp.mu.Lock()
+	for p, v := range fp.via {
+		if v != "if8 via 198.51.100.1" {
+			t.Errorf("left on the old network: %s %s", p, v)
+		}
+	}
+	fp.mu.Unlock()
+	tn.Stop()
+	if via("192.168.1.1") != "" {
+		t.Fatal("the routes past the tunnel outlived it")
 	}
 }
 

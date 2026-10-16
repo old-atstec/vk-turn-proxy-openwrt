@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log"
 	"sync"
@@ -72,12 +73,43 @@ func setupLog(out io.Writer, debug bool) {
 
 // wgLogger is wireguard-go's logger through the log package.
 func wgLogger(verbose bool) *device.Logger {
+	var rep repeats
 	l := &device.Logger{
 		Verbosef: device.DiscardLogf,
-		Errorf:   func(format string, args ...any) { log.Printf("(wireguard) ERROR: "+format, args...) },
+		Errorf: func(format string, args ...any) {
+			if msg := rep.next(fmt.Sprintf(format, args...)); msg != "" {
+				log.Print("(wireguard) ERROR: " + msg)
+			}
+		},
 	}
 	if verbose {
 		l.Verbosef = func(format string, args ...any) { log.Printf("(wireguard) "+format, args...) }
 	}
 	return l
+}
+
+// repeats lets an error through once and then counts its copies: WireGuard
+// reports every packet it could not send, and a stop (the proxy's sockets
+// are gone before the device) wrote ~1850 identical lines in a second on the
+// PC — the app's log ring lost all that came before. The count goes out with
+// the next different error.
+type repeats struct {
+	mu   sync.Mutex
+	last string
+	n    int
+}
+
+func (r *repeats) next(msg string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if msg == r.last {
+		r.n++
+		return ""
+	}
+	out := msg
+	if r.n > 0 {
+		out = fmt.Sprintf("(the one before %d more times) %s", r.n, msg)
+	}
+	r.last, r.n = msg, 0
+	return out
 }

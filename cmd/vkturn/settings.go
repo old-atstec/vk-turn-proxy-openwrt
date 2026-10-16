@@ -202,25 +202,50 @@ func (s *Settings) DaemonConfig(dirs Dirs, dns string, bind int) string {
 	return b.String()
 }
 
-// The routes of the modes "all" and "subnets": the user's, minus the local
-// networks if asked — but never the tunnel's own subnet (Android's lesson:
-// 10.66.66.0/24 lies in 10/8, and the server's tunnel address went past).
+// The routes of the modes "all" and "subnets" on the adapter.
+//
+// "All" is one 0.0.0.0/0, as WireGuard for Windows does it; the local
+// networks go past it by routes of their own (BypassRoutes). What keeps the
+// daemon's own traffic out of it is not this route but the daemon's host
+// routes to every relay (cmd/vk-turn-proxyd/pin.go): IP_UNICAST_IF alone
+// looped the relays' traffic into the tunnel on the PC, with the halves and
+// with a /0 alike.
+//
+// "Subnets": the user's, minus the local networks if asked — but never the
+// tunnel's own subnet (Android's lesson: 10.66.66.0/24 lies in 10/8, and the
+// server's tunnel address went past).
 func (s *Settings) StaticRoutes() []netip.Prefix {
-	var r []netip.Prefix
 	switch s.Mode {
 	case ModeAll:
-		r = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
-	default:
-		r, _ = ParsePrefixes(s.Routes)
-	}
-	if s.Mode != ModeDomains && s.BypassLAN {
-		local := LocalNetworks
-		if own := s.TunnelPrefix().Masked(); own.IsValid() && own.Bits() < 32 {
-			local = Subtract(local, []netip.Prefix{own})
+		return []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	case ModeSubnets:
+		r, _ := ParsePrefixes(s.Routes)
+		if s.BypassLAN {
+			r = Subtract(r, s.localNetworks())
 		}
-		r = Subtract(r, local)
+		return SplitDefault(r)
 	}
-	return SplitDefault(r)
+	return nil
+}
+
+// BypassRoutes: what "all traffic" sends past the adapter — the private
+// networks, through the physical network's gateway. Link-local and multicast
+// are no gateway's: Windows keeps them on-link, a longer prefix than our /0.
+// The tunnel's own subnet stays the adapter's.
+func (s *Settings) BypassRoutes() []netip.Prefix {
+	if s.Mode != ModeAll || !s.BypassLAN {
+		return nil
+	}
+	return Subtract(s.localNetworks(), []netip.Prefix{
+		netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("224.0.0.0/4"),
+	})
+}
+
+func (s *Settings) localNetworks() []netip.Prefix {
+	if own := s.TunnelPrefix().Masked(); own.IsValid() && own.Bits() < 32 {
+		return Subtract(LocalNetworks, []netip.Prefix{own})
+	}
+	return LocalNetworks
 }
 
 func load(path string) (Settings, error) {

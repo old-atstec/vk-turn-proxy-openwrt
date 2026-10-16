@@ -45,32 +45,34 @@ func TestSubtractAndSplit(t *testing.T) {
 	}
 }
 
-// "All traffic" with the local networks past it: 10/8 goes past — but not
-// the tunnel's own /24 inside it (Android's lesson), and nothing is a /0.
-func TestStaticRoutesKeepTheTunnelsOwnSubnet(t *testing.T) {
+// "All traffic" is one /0 on the adapter (StaticRoutes), and the local
+// networks go past it through the gateway: 10/8, but not the
+// tunnel's own /24 inside it (Android's lesson), nor link-local or multicast.
+func TestAllTrafficIsASingleDefaultRoute(t *testing.T) {
 	s := defaultSettings()
 	s.Mode, s.Address, s.BypassLAN = ModeAll, "10.66.66.2/24", true
-	rs := s.StaticRoutes()
-	in := func(a string) bool {
-		for _, p := range rs {
+	if got := s.StaticRoutes(); len(got) != 1 || got[0].String() != "0.0.0.0/0" {
+		t.Fatalf("all: %v", got)
+	}
+	by := s.BypassRoutes()
+	past := func(a string) bool {
+		for _, p := range by {
 			if p.Contains(netip.MustParseAddr(a)) {
 				return true
 			}
 		}
 		return false
 	}
-	for a, want := range map[string]bool{"10.66.66.1": true, "10.1.2.3": false, "192.168.1.1": false, "198.51.100.7": true, "8.8.8.8": true, "224.0.0.251": false} {
-		if in(a) != want {
-			t.Errorf("%s in the tunnel: %v, want %v", a, !want, want)
-		}
-	}
-	for _, p := range rs {
-		if p.Bits() == 0 {
-			t.Fatalf("a /0 route: %v", rs)
+	for a, want := range map[string]bool{"10.66.66.1": false, "10.1.2.3": true, "172.16.5.5": true, "192.168.1.1": true, "198.51.100.7": false, "169.254.1.1": false, "224.0.0.251": false} {
+		if past(a) != want {
+			t.Errorf("%s past the tunnel: %v, want %v", a, !want, want)
 		}
 	}
 	s.BypassLAN = false
-	if got := s.StaticRoutes(); !reflect.DeepEqual(got, SplitDefault([]netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")})) {
+	if got := s.BypassRoutes(); got != nil {
+		t.Fatalf("all, no bypass: %v", got)
+	}
+	if got := s.StaticRoutes(); !reflect.DeepEqual(got, []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}) {
 		t.Fatalf("all, no bypass: %v", got)
 	}
 	s.Mode, s.Routes = ModeSubnets, "198.51.100.0/24, 10.0.0.0/8"

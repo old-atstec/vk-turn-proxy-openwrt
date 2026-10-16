@@ -82,7 +82,14 @@ TXT
 # The zip's entries carry the commit's time: the same tree, the same archive.
 stamp=$(git -C "$root" log -1 --format=%cd --date=format:%Y%m%d%H%M.%S)
 find "$stage" -exec touch -t "$stamp" {} +
-(cd "$out" && rm -f "$name.zip" && zip -q -X -r "$name.zip" "$name")
+if command -v zip >/dev/null; then
+	(cd "$out" && rm -f "$name.zip" && zip -q -X -r "$name.zip" "$name")
+else
+	# Git Bash on a Windows PC has no zip: the same files, though not the same
+	# bytes as the Mac build (Compress-Archive writes its own entry headers).
+	rm -f "$out/$name.zip"
+	powershell.exe -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "$out/$name.zip")'"
+fi
 (cd "$out" && shasum -a 256 "$name.zip" "$name"/* | sed 's| \./| |' >SHA256SUMS)
 cat "$out/SHA256SUMS"
 ls -l "$out"

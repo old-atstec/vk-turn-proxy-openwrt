@@ -18,7 +18,7 @@ func TestProfilesAreWrittenNextToTheStatus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fi.Mode().Perm() != 0o600 {
+		if fi.Mode().Perm() != 0o600 && hasUnixModes {
 			t.Errorf("%s is %v, want 0600", name, fi.Mode().Perm())
 		}
 	}

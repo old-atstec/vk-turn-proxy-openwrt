@@ -100,6 +100,7 @@ func TestABadConfigIsNamedWithoutItsSecret(t *testing.T) {
 }
 
 func TestTheConfigMustNotBeReadableByOthers(t *testing.T) {
+	unixModes(t)
 	p := filepath.Join(t.TempDir(), "config")
 	if err := os.WriteFile(p, []byte(goodConfig()), 0o644); err != nil {
 		t.Fatal(err)
@@ -281,7 +282,7 @@ func TestStatusIsWrittenWholeAndPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if fi.Mode().Perm()&0o077 != 0 && hasUnixModes {
 		t.Fatalf("status file mode %v", fi.Mode().Perm())
 	}
 	var back map[string]any
@@ -295,6 +296,7 @@ func TestStatusIsWrittenWholeAndPrivate(t *testing.T) {
 }
 
 func TestPrepareDirRefusesWhatOthersCouldWrite(t *testing.T) {
+	unixModes(t)
 	base := t.TempDir()
 	ok := filepath.Join(base, "ok", "nested")
 	if err := prepareDir(ok); err != nil {
@@ -356,6 +358,7 @@ func TestTheDebuggingEnvironmentIsDropped(t *testing.T) {
 // The commands that need no root — the key tools and -check — write nothing
 // in the working directory (ТЗ 6.1: nothing is journaled, nothing in CWD).
 func TestNothingIsWrittenInTheWorkingDirectory(t *testing.T) {
+	unixModes(t) // -check reads a config only SYSTEM and the administrators may read there
 	cwd := t.TempDir()
 	cfgDir := t.TempDir()
 	cfg := filepath.Join(cfgDir, "config")

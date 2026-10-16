@@ -1,3 +1,7 @@
+# LF everywhere, also in a Windows checkout (core.autocrlf=true): tests read Go
+# source as text ("\n}\n"), and build.sh runs inside Linux containers.
+* text=auto eol=lf
+
 # FORK.patch is a GENERATED unified diff of tab-indented Go source, and its
 # whitespace is not ours to fix: a unified diff prefixes every context line with
 # a space, so tab-indented code becomes " \t..." — space-before-tab — on every

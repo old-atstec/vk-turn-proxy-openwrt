@@ -59,7 +59,20 @@ windows/build.sh     # windows/out/vkturn-<ver>-windows-amd64.zip + SHA256SUMS
 4. Журнал — вкладка «Журнал» в окне; сервис — «Просмотр событий → Система». Диагностика DNS:
    `Get-DnsClientNrptPolicy`, `Resolve-DnsName <имя> -Server 127.0.0.1`, `route print -4`.
 
+## Разработка на самом ПК (Windows)
+
+- Go — официальный zip go.dev в `%LOCALAPPDATA%\vkturn-dev\go` (sha256 из `go.dev/dl/?mode=json`), в
+  Git Bash: `export PATH="/c/Users/<user>/AppData/Local/vkturn-dev/go/bin:$PATH"`. Тесты и
+  `windows/build.sh` идут здесь же (без `zip` — через `Compress-Archive`).
+- Checkout — только с LF (`.gitattributes`); тесты демона на unix-биты прав на Windows пропускаются.
+- Установку с UAC запускает **человек** (двойной щелчок по `vkturn.exe` из `windows\out\…`): из
+  песочницы ассистента повышение прав падает с «The system cannot find the path specified».
+- Окно сервиса — в браузерной панели по `http://127.0.0.1:47447/login?t=<ui-token>` (токен читается
+  из `%ProgramData%\VK TURN\ui-token`); API — `/api/state`, `/api/log`, POST с заголовком
+  `X-VKTurn: 1`. Куда ушли байты — `netsh interface ipv4 show subinterfaces`.
+
 ## Состояние (2026-10-16)
 
-Собрано и покрыто тестами на Mac; **на Windows ещё не запускалось**. Риски первого прогона — в конце
-docs/windows-testing.md (NRPT на 127.0.0.1, порт 53, трей, замена status.json, PARAMCHANGE Dnscache).
+Первый прогон на ПК пройден по разделам 1–3 и 5.1, 6 (находки — в docs/windows-testing.md):
+«по доменам» и «весь трафик» работают, выход чистый. Не проверено: смена сети, сон, сбой сервиса,
+автозапуск, удаление, Firefox/Chrome DoH, полные 5 минут «весь трафик».

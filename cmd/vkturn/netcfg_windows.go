@@ -64,7 +64,9 @@ const (
 	errObjectExists = syscall.Errno(5010) // ERROR_OBJECT_ALREADY_EXISTS
 	errNotFound     = syscall.Errno(1168) // ERROR_NOT_FOUND
 	ipDadPreferred  = 4
-	tunMetric       = 5
+	// 0: the adapter's 0.0.0.0/0 ("all traffic") must win over the physical
+	// one, whose automatic metric is 5 and up (a wired 5GbE card gets 5).
+	tunMetric = 0
 )
 
 type winPlatform struct {
@@ -151,7 +153,7 @@ func (p *winPlatform) physical() (physNet, bool) {
 	}
 	sort.SliceStable(cs, func(i, j int) bool { return cs[i].a.Ipv4Metric < cs[j].a.Ipv4Metric })
 	c := cs[0]
-	n := physNet{Index: int(c.a.IfIndex), Name: windows.UTF16PtrToString(c.a.FriendlyName)}
+	n := physNet{Index: int(c.a.IfIndex), Name: windows.UTF16PtrToString(c.a.FriendlyName), Gateway: c.gw}
 	var addrs []string
 	for u := c.a.FirstUnicastAddress; u != nil; u = u.Next {
 		if ip, ok := addrOf(u.Address); ok && ip.Is4() {
@@ -255,40 +257,51 @@ func (p *winPlatform) configure(idx int, addr netip.Prefix, mtu int) error {
 
 // --- routes ---
 
-func routeRow(idx int, pfx netip.Prefix) windows.MibIpForwardRow2 {
+// routeRow: pfx on the interface idx, through the gateway via — or on-link
+// (into the adapter) when via is the zero Addr.
+func routeRow(idx int, pfx netip.Prefix, via netip.Addr) windows.MibIpForwardRow2 {
 	var row windows.MibIpForwardRow2
 	procInitializeIpForwardEntry.Call(uintptr(unsafe.Pointer(&row)))
 	row.InterfaceIndex = uint32(idx)
 	putAddr(&row.DestinationPrefix.Prefix, pfx.Masked().Addr())
 	row.DestinationPrefix.PrefixLength = uint8(pfx.Bits())
-	var zero netip.Addr
-	if pfx.Addr().Is4() {
-		zero = netip.IPv4Unspecified()
-	} else {
-		zero = netip.IPv6Unspecified()
+	if !via.IsValid() {
+		if pfx.Addr().Is4() {
+			via = netip.IPv4Unspecified()
+		} else {
+			via = netip.IPv6Unspecified()
+		}
 	}
-	putAddr(&row.NextHop, zero) // on-link: into the adapter
+	putAddr(&row.NextHop, via)
 	row.Metric = 0
 	row.Protocol = windows.MIB_IPPROTO_NETMGMT
 	return row
 }
 
 func (p *winPlatform) addRoute(idx int, pfx netip.Prefix) error {
+	return p.addRouteVia(idx, pfx, netip.Addr{})
+}
+
+func (p *winPlatform) delRoute(idx int, pfx netip.Prefix) error {
+	return p.delRouteVia(idx, pfx, netip.Addr{})
+}
+
+func (p *winPlatform) addRouteVia(idx int, pfx netip.Prefix, via netip.Addr) error {
 	if idx == 0 {
 		return errors.New("no adapter")
 	}
-	row := routeRow(idx, pfx)
+	row := routeRow(idx, pfx, via)
 	if err := ipcall(procCreateIpForwardEntry2, uintptr(unsafe.Pointer(&row))); err != nil && err != errObjectExists {
 		return err
 	}
 	return nil
 }
 
-func (p *winPlatform) delRoute(idx int, pfx netip.Prefix) error {
+func (p *winPlatform) delRouteVia(idx int, pfx netip.Prefix, via netip.Addr) error {
 	if idx == 0 {
 		return nil
 	}
-	row := routeRow(idx, pfx)
+	row := routeRow(idx, pfx, via)
 	if err := ipcall(procDeleteIpForwardEntry2, uintptr(unsafe.Pointer(&row))); err != nil && err != errNotFound {
 		return err
 	}

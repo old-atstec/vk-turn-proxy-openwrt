@@ -61,6 +61,13 @@ func TestTheProxysRemotesArePinnedToTheGateway(t *testing.T) {
 	if got, want := f.list(), "2 198.51.100.9 192.0.2.1, 2 203.0.113.5 192.0.2.1, 2 203.0.113.7 192.0.2.1"; got != want {
 		t.Fatalf("pinned %s, want %s", got, want)
 	}
+	// Windows took the routes with the interface (a short Wi-Fi drop, no
+	// "bind"): the next session's dial puts its route back.
+	f.routes = map[string]bool{}
+	p.hook("udp", "203.0.113.5:19302")
+	if got := f.list(); got != "2 203.0.113.5 192.0.2.1" {
+		t.Fatalf("after the routes went: %s", got)
+	}
 	// Another network: the old pins go, the next dial pins on the new one.
 	p.move("8")
 	if f.list() != "" {

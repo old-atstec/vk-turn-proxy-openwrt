@@ -58,9 +58,13 @@ func (p *pinner) hook(_, address string) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.pinned[a] || !p.gw.IsValid() {
+	if !p.gw.IsValid() {
 		return nil
 	}
+	// Each time, not once per address: Windows deletes an interface's routes
+	// with it, and a Wi-Fi that drops and returns between two looks of the
+	// app (2 s) brings no "bind" — the pins would be gone unnoticed. The hook
+	// runs once per session set up, and an existing route costs one call.
 	if err := p.ops.add(p.idx, a, p.gw); err != nil {
 		if !p.warned {
 			log.Printf("pin: %s via %s: %v — the proxy's traffic may go into the tunnel", a, p.gw, err)

@@ -125,8 +125,11 @@ func TestTheTunnelInTheDomainMode(t *testing.T) {
 	tn.mu.Lock()
 	match := tn.dns.policy.Load().match
 	tn.mu.Unlock()
-	if !match("chat.example.com") || match("example.org") {
+	if match("chat.example.com") != "свой: example.com" || match("example.org") != "" {
 		t.Fatal("the own domain does not match")
+	}
+	if tn.dns.log != tn.queries || tn.queries == nil {
+		t.Fatal("the interceptor does not log to the window")
 	}
 
 	// Another network: the daemon is told to bind to it, then of it.

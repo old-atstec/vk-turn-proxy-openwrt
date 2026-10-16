@@ -54,6 +54,19 @@ summary { cursor: pointer; font-weight: 600; }
        font: 12px/1.4 Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
 #more { position: fixed; right: 40px; bottom: 34px; display: none; }
 .k { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
+#qbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+#qbar input[type=text] { flex: 1; min-width: 180px; width: auto; }
+#qwrap { height: calc(100vh - 200px); overflow: auto; border-radius: 8px; background: var(--bg); }
+#qtab { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+#qtab th { position: sticky; top: 0; background: var(--bg); text-align: left; font-weight: 600; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+#qtab td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+#qtab td.n, #qtab td.ip { overflow-wrap: anywhere; } #qtab td.ip { font-family: Consolas, monospace; font-size: 12px; }
+#qtab td.t, #qtab td.ms { white-space: nowrap; color: var(--muted); }
+.via { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 11.5px; white-space: nowrap; }
+.via.tunnel { background: color-mix(in srgb, var(--ok) 20%, transparent); }
+.via.direct { background: var(--btn); color: var(--muted); }
+.via.blocked { background: color-mix(in srgb, var(--warn) 20%, transparent); }
+.via.err { background: color-mix(in srgb, var(--bad) 20%, transparent); }
 #importBox { display: none; } #importBox.on { display: block; }
 </style>
 </head>
@@ -61,6 +74,7 @@ summary { cursor: pointer; font-weight: 600; }
 <nav>
   <button data-tab="home" class="on">Главная</button>
   <button data-tab="settings">Настройки</button>
+  <button data-tab="queries">Запросы</button>
   <button data-tab="log">Журнал</button>
 </nav>
 <main>
@@ -146,6 +160,26 @@ summary { cursor: pointer; font-weight: 600; }
   <div class="row"><span></span><button class="btn primary" id="save">Сохранить</button></div>
 </section>
 
+<section id="queries">
+  <div class="banner info" id="qnote"></div>
+  <div id="qbar">
+    <input type="text" id="qfind" placeholder="Поиск: имя, адрес, список">
+    <div class="seg" id="qvia">
+      <button data-via="" class="on">Все</button>
+      <button data-via="tunnel">Туннель</button>
+      <button data-via="direct">Напрямую</button>
+    </div>
+    <label class="check" style="margin:0"><input type="checkbox" id="qpause"> Пауза</label>
+    <button class="btn" id="qclear">Очистить</button>
+  </div>
+  <div id="qwrap">
+    <table id="qtab">
+      <thead><tr><th>Время</th><th>Имя</th><th>Тип</th><th>Куда</th><th>Правило</th><th>Адреса</th><th>мс</th></tr></thead>
+      <tbody id="qbody"></tbody>
+    </table>
+  </div>
+</section>
+
 <section id="log">
   <pre id="logPre"></pre>
   <button class="btn primary" id="more"></button>
@@ -174,6 +208,7 @@ function showTab(t) {
   document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === t));
   if (t === "settings") loadSettings();
   if (t === "log") pollLog();
+  if (t === "queries") { pollQueries(); pollState(); }
 }
 
 // --- home ---
@@ -229,6 +264,7 @@ function render() {
   }
   $("stats").replaceChildren(...cells.map(([k, val]) => { const d = document.createElement("div"); d.className = "stat"; d.innerHTML = "<b></b><span></span>"; d.firstChild.textContent = val; d.lastChild.textContent = k; return d; }));
   if (tab === "settings") renderLists();
+  if (tab === "queries") queryNote();
 }
 
 $("power").onclick = async () => {
@@ -362,11 +398,81 @@ async function pollLog() {
 $("more").onclick = () => { appendLines(logPending); logPending = []; $("more").style.display = "none"; };
 $("logPre").onscroll = () => { if (atBottom() && logPending.length) $("more").onclick(); };
 
+// --- the lookups (Запросы): what went to the tunnel, by which rule; the
+// newest on top. Names come from the network: text only, never HTML. ---
+let qLast = -1, qAll = [], qBusy = false, qVia = "", qTick = 0;
+const Q_KEEP = 1000;
+const viaText = {tunnel: "туннель", direct: "напрямую", blocked: "пустой ответ"};
+function queryNote() {
+  let m = "";
+  if (!view || view.phase === "off") m = "Туннель выключен — запросы не перехватываются.";
+  else if (view.mode === "subnets") m = "В режиме «По подсетям» DNS не перехватывается: здесь пусто.";
+  else if (view.mode === "all") m = "Режим «Весь трафик»: в туннель идёт всё.";
+  $("qnote").textContent = m; $("qnote").classList.toggle("on", !!m);
+}
+function qShown(e) {
+  if (qVia && e.via !== qVia) return false;
+  const f = $("qfind").value.trim().toLowerCase();
+  if (!f) return true;
+  return e.name.includes(f) || (e.rule || "").toLowerCase().includes(f) || (e.ips || []).some(ip => ip.startsWith(f));
+}
+function qRow(e) {
+  const tr = document.createElement("tr");
+  const via = document.createElement("span");
+  via.className = "via " + (e.err ? "err" : e.via);
+  via.textContent = (viaText[e.via] || e.via) + (e.err ? " · ошибка" : "");
+  if (e.err) via.title = e.err;
+  const cells = [[e.time, "t"], [e.name, "n"], [e.type, ""], [via, ""], [e.rule || "", ""], [(e.ips || []).join(" "), "ip"], [e.via === "blocked" ? "" : e.ms, "ms"]];
+  for (const [v, cls] of cells) {
+    const td = document.createElement("td");
+    if (cls) td.className = cls;
+    if (v instanceof Node) td.append(v); else td.textContent = v;
+    tr.append(td);
+  }
+  return tr;
+}
+function qRender() {
+  const rows = [];
+  for (let i = qAll.length - 1; i >= 0; i--) if (qShown(qAll[i])) rows.push(qRow(qAll[i]));
+  $("qbody").replaceChildren(...rows);
+}
+async function pollQueries() {
+  if (qBusy || $("qpause").checked) return;
+  qBusy = true;
+  try {
+    const r = await api("/api/queries?after=" + qLast);
+    if (r.last < qLast) { qAll = []; $("qbody").replaceChildren(); } // the service restarted
+    qLast = r.last;
+    const fresh = r.entries || [];
+    if (fresh.length) {
+      qAll.push(...fresh);
+      if (qAll.length > Q_KEEP) qAll.splice(0, qAll.length - Q_KEEP);
+      // Prepend without moving what the reader is looking at.
+      const w = $("qwrap"), h0 = w.scrollHeight, top = w.scrollTop, b = $("qbody");
+      for (const e of fresh) if (qShown(e)) b.prepend(qRow(e));
+      while (b.childNodes.length > Q_KEEP) b.lastChild.remove();
+      if (top > 0) w.scrollTop = top + (w.scrollHeight - h0);
+    }
+  } catch (e) {}
+  qBusy = false;
+}
+$("qfind").oninput = qRender;
+$("qvia").querySelectorAll("button").forEach(b => b.onclick = () => {
+  qVia = b.dataset.via;
+  $("qvia").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+  qRender();
+});
+$("qclear").onclick = () => { qAll = []; $("qbody").replaceChildren(); };
+
 // --- start ---
 const m = location.hash.match(/import=(.+)/);
 if (m) { importWanted = true; $("impText").value = decodeURIComponent(m[1]); history.replaceState(null, "", "/"); preview(); }
 pollState();
-setInterval(() => { if (tab !== "log") pollState(); else pollLog(); }, 1000);
+setInterval(() => {
+  if (tab === "log") pollLog();
+  else if (tab === "queries") { pollQueries(); if (++qTick % 5 === 0) pollState(); }
+  else pollState();
+}, 1000);
 </script>
 </body>
 </html>

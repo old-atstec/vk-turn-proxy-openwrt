@@ -203,13 +203,18 @@ func (l *lists) states(urls []string) []listState {
 }
 
 // matcher is the names of urls and the user's own (each a suffix), and the
-// prefixes of the lists' ip_cidr rules.
-func (l *lists) matcher(urls []string, own []string) (func(string) bool, []netip.Prefix) {
+// prefixes of the lists' ip_cidr rules. The match is what matched ("" for
+// nothing): "свой: <domain>" or the list's name (listName).
+func (l *lists) matcher(urls []string, own []string) (func(string) string, []netip.Prefix) {
+	type set struct {
+		name string
+		rs   *srs.RuleSet
+	}
 	l.mu.Lock()
-	var sets []*srs.RuleSet
+	var sets []set
 	for _, u := range urls {
 		if rs := l.sets[u]; rs != nil {
-			sets = append(sets, rs)
+			sets = append(sets, set{listName(u), rs})
 		}
 	}
 	l.mu.Unlock()
@@ -218,13 +223,13 @@ func (l *lists) matcher(urls []string, own []string) (func(string) bool, []netip
 		suffix[d] = struct{}{}
 	}
 	var nets []netip.Prefix
-	for _, rs := range sets {
-		nets = append(nets, rs.Prefixes()...)
+	for _, s := range sets {
+		nets = append(nets, s.rs.Prefixes()...)
 	}
-	return func(name string) bool {
+	return func(name string) string {
 		for n := name; ; {
 			if _, ok := suffix[n]; ok {
-				return true
+				return "свой: " + n
 			}
 			i := strings.IndexByte(n, '.')
 			if i < 0 {
@@ -232,11 +237,24 @@ func (l *lists) matcher(urls []string, own []string) (func(string) bool, []netip
 			}
 			n = n[i+1:]
 		}
-		for _, rs := range sets {
-			if rs.Match(name) {
-				return true
+		for _, s := range sets {
+			if s.rs.Match(name) {
+				return s.name
 			}
 		}
-		return false
+		return ""
 	}, nets
+}
+
+// listName is a list's short name: the last part of its URL, without ".srs"
+// (".../geosite/category-ai-!cn.srs" — "category-ai-!cn").
+func listName(u string) string {
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	u = strings.TrimRight(u, "/")
+	if i := strings.LastIndexByte(u, '/'); i >= 0 {
+		u = u[i+1:]
+	}
+	return strings.TrimSuffix(u, ".srs")
 }

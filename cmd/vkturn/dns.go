@@ -31,6 +31,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -127,8 +128,8 @@ func readTCPMsg(r io.Reader) ([]byte, error) {
 // dnsPolicy is what the interceptor does, swapped whole when the lists or
 // the network change.
 type dnsPolicy struct {
-	all    bool              // every name through the tunnel
-	match  func(string) bool // "domains": the names for the tunnel
+	all    bool                // every name through the tunnel
+	match  func(string) string // "domains": the rule a name for the tunnel matched, "" for none
 	tunnel *upstream
 	direct *upstream
 	routes *routeTable // "domains": the /32s of the answers
@@ -145,6 +146,7 @@ type interceptor struct {
 	policy atomic.Pointer[dnsPolicy]
 	stats  dnsStats
 	sem    chan struct{}
+	log    *queryLog // the window's "Запросы"; nil: none
 
 	mu  sync.Mutex
 	udp net.PacketConn
@@ -263,35 +265,84 @@ func (in *interceptor) answer(q []byte, tcp bool) []byte {
 		return reply(h, nil, dnsmessage.RCodeFormatError)
 	}
 	name := srs.Normalize(qs.Name.String())
+	e := queryEntry{Name: name, Type: typeName(qs.Type)}
 	if name == canary {
+		e.Via, e.Rule = viaBlocked, "Firefox: DNS over HTTPS выключен"
+		in.log.add(e)
 		return reply(h, &qs, dnsmessage.RCodeNameError)
 	}
-	toTunnel := pol.all || (pol.match != nil && pol.match(name))
+	rule := ""
+	if pol.all {
+		rule = "весь трафик"
+	} else if pol.match != nil {
+		rule = pol.match(name)
+	}
+	toTunnel := rule != ""
 	up := pol.direct
+	e.Via = viaDirect
 	if toTunnel {
 		in.stats.Tunneled.Add(1)
+		e.Rule = rule
 		switch qs.Type {
 		case dnsmessage.TypeAAAA, dnsmessage.TypeHTTPS, dnsmessage.TypeSVCB:
+			e.Via = viaBlocked
+			in.log.add(e)
 			return reply(h, &qs, dnsmessage.RCodeSuccess)
 		}
-		up = pol.tunnel
+		up, e.Via = pol.tunnel, viaTunnel
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout+time.Second)
 	defer cancel()
+	start := time.Now()
 	r, err := up.exchange(ctx, q, tcp)
+	e.Ms = time.Since(start).Milliseconds()
 	if err != nil {
 		in.stats.Failures.Add(1)
+		e.Err = err.Error()
+		in.log.add(e)
 		return reply(h, &qs, dnsmessage.RCodeServerFailure)
 	}
+	addrs := answerAddrs(r)
 	if toTunnel && !pol.all && pol.routes != nil {
-		for _, a := range answerAddrs(r) {
+		for _, a := range addrs {
 			if err := pol.routes.ensure(a.addr, a.ttl); err != nil {
 				in.stats.RouteErrs.Add(1)
 				log.Printf("dns: route %s (%s): %v", a.addr, name, err)
+				e.Err = "маршрут " + a.addr.String() + ": " + err.Error()
 			}
 		}
 	}
+	if in.log != nil {
+		for _, a := range addrs {
+			e.IPs = append(e.IPs, a.addr.String())
+		}
+		if rc := rcodeOf(r); rc != dnsmessage.RCodeSuccess && e.Err == "" {
+			e.Err = rcodeName(rc)
+		}
+		in.log.add(e)
+	}
 	return r
+}
+
+// typeName is "A", "AAAA", … ("TypeA" without "Type"), or the number.
+func typeName(t dnsmessage.Type) string {
+	return strings.TrimPrefix(t.String(), "Type")
+}
+
+func rcodeOf(r []byte) dnsmessage.RCode {
+	var p dnsmessage.Parser
+	h, err := p.Start(r)
+	if err != nil {
+		return dnsmessage.RCodeFormatError
+	}
+	return h.RCode
+}
+
+func rcodeName(rc dnsmessage.RCode) string {
+	if rc == dnsmessage.RCodeNameError {
+		return "нет такого имени"
+	}
+	return strings.TrimPrefix(rc.String(), "RCode")
 }
 
 type answerAddr struct {

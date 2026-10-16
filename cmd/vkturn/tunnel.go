@@ -93,6 +93,7 @@ type tunnel struct {
 	daemon  string // vk-turn-proxyd.exe
 	dnsAddr string // the interceptor's listener: 127.0.0.1:53 (the tests: any port)
 	log     *logRing
+	queries *queryLog // the interceptor's lookups, kept across sessions
 	lists   *lists
 
 	mu        sync.Mutex
@@ -118,7 +119,7 @@ type tunnel struct {
 }
 
 func newTunnel(plat platform, dirs Dirs, daemon string, lg *logRing) *tunnel {
-	t := &tunnel{plat: plat, dirs: dirs, daemon: daemon, dnsAddr: net.JoinHostPort(dnsListen, "53"), log: lg, lists: newLists(dirs.Lists()), phase: PhaseOff}
+	t := &tunnel{plat: plat, dirs: dirs, daemon: daemon, dnsAddr: net.JoinHostPort(dnsListen, "53"), log: lg, queries: &queryLog{}, lists: newLists(dirs.Lists()), phase: PhaseOff}
 	s, err := load(dirs.Settings())
 	if err != nil {
 		t.logf("settings: %v — the defaults", err)
@@ -355,7 +356,7 @@ func (t *tunnel) configure(s Settings) error {
 	_ = os.Remove(t.dirs.Config())
 
 	var static []netip.Prefix
-	var match func(string) bool
+	var match func(string) string
 	tunnelDNS, _ := s.TunnelDNSList()
 	switch s.Mode {
 	case ModeAll:
@@ -391,6 +392,7 @@ func (t *tunnel) configure(s Settings) error {
 	if s.Mode != ModeSubnets {
 		pol := t.policy(s, match)
 		in := newInterceptor(pol)
+		in.log = t.queries
 		if err := in.listen(t.dnsAddr); err != nil {
 			t.logf("DNS on %s: %v — the names of the lists will not go through the tunnel", t.dnsAddr, err)
 			t.setErr("Порт 53 на 127.0.0.1 занят другой программой: доменный режим не работает")
@@ -458,7 +460,7 @@ func hostPrefixes(as []netip.Addr) []netip.Prefix {
 	return out
 }
 
-func (t *tunnel) policy(s Settings, match func(string) bool) *dnsPolicy {
+func (t *tunnel) policy(s Settings, match func(string) string) *dnsPolicy {
 	t.mu.Lock()
 	phys := t.phys
 	t.mu.Unlock()

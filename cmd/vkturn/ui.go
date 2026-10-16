@@ -69,6 +69,7 @@ func (u *ui) handler() http.Handler {
 	mux.HandleFunc("POST /api/import", u.auth(u.importProfile))
 	mux.HandleFunc("POST /api/lists/refresh", u.auth(u.refreshLists))
 	mux.HandleFunc("GET /api/log", u.auth(u.logLines))
+	mux.HandleFunc("GET /api/queries", u.auth(u.queryLines))
 	return u.hostCheck(mux)
 }
 
@@ -318,4 +319,13 @@ func (u *ui) logLines(w http.ResponseWriter, r *http.Request) {
 	}
 	lines, last := u.t.log.since(after)
 	writeJSON(w, map[string]any{"lines": lines, "last": last})
+}
+
+func (u *ui) queryLines(w http.ResponseWriter, r *http.Request) {
+	after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	if err != nil {
+		after = -1
+	}
+	ents, last := u.t.queries.since(after)
+	writeJSON(w, map[string]any{"entries": ents, "last": last})
 }

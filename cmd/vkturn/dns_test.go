@@ -150,7 +150,7 @@ type dnsStand struct {
 	addr           string
 }
 
-func newDNSStand(t *testing.T, all bool, match func(string) bool) *dnsStand {
+func newDNSStand(t *testing.T, all bool, match func(string) string) *dnsStand {
 	t.Helper()
 	s := &dnsStand{
 		tunnel: newFakeResolver(t, "203.0.113.5"),
@@ -166,6 +166,7 @@ func newDNSStand(t *testing.T, all bool, match func(string) bool) *dnsStand {
 		tunnel: &upstream{servers: []string{s.tunnel.server()}},
 		direct: &upstream{servers: []string{s.direct.server()}},
 	})
+	s.in.log = &queryLog{}
 	if err := s.in.listen("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -174,9 +175,12 @@ func newDNSStand(t *testing.T, all bool, match func(string) bool) *dnsStand {
 	return s
 }
 
-func suffixMatch(suffix string) func(string) bool {
-	return func(n string) bool {
-		return n == suffix || len(n) > len(suffix) && n[len(n)-len(suffix)-1:] == "."+suffix
+func suffixMatch(suffix string) func(string) string {
+	return func(n string) string {
+		if n == suffix || len(n) > len(suffix) && n[len(n)-len(suffix)-1:] == "."+suffix {
+			return "test-list"
+		}
+		return ""
 	}
 }
 
@@ -219,6 +223,55 @@ func TestTheDomainModeSplitsByName(t *testing.T) {
 	}
 }
 
+// The window's "Запросы": each lookup with where it went, by which rule, and
+// the addresses.
+func TestTheQueryLogSaysWhereEachNameWent(t *testing.T) {
+	s := newDNSStand(t, false, suffixMatch("example.com"))
+	query(t, s.addr, "chat.example.com.", dnsmessage.TypeA, false)
+	query(t, s.addr, "www.example.org.", dnsmessage.TypeA, false)
+	query(t, s.addr, "chat.example.com.", dnsmessage.TypeAAAA, false)
+	query(t, s.addr, "use-application-dns.net.", dnsmessage.TypeA, false)
+	got, last := s.in.log.since(-1)
+	if len(got) != 4 || last != 3 {
+		t.Fatalf("%d entries, last %d", len(got), last)
+	}
+	want := []struct{ name, typ, via, rule, ip string }{
+		{"chat.example.com", "A", viaTunnel, "test-list", "203.0.113.5"},
+		{"www.example.org", "A", viaDirect, "", "198.51.100.5"},
+		{"chat.example.com", "AAAA", viaBlocked, "test-list", ""},
+		{"use-application-dns.net", "A", viaBlocked, "Firefox: DNS over HTTPS выключен", ""},
+	}
+	for i, w := range want {
+		e := got[i]
+		ip := ""
+		if len(e.IPs) > 0 {
+			ip = e.IPs[0]
+		}
+		if e.Seq != int64(i) || e.Name != w.name || e.Type != w.typ || e.Via != w.via || e.Rule != w.rule || ip != w.ip || e.Err != "" {
+			t.Fatalf("entry %d: %+v, want %+v", i, e, w)
+		}
+	}
+	if more, _ := s.in.log.since(last); len(more) != 0 {
+		t.Fatalf("since the last: %v", more)
+	}
+}
+
+func TestTheQueryLogKeepsTheLast(t *testing.T) {
+	var l queryLog
+	for i := 0; i < queryKeep+5; i++ {
+		l.add(queryEntry{Name: "example.com"})
+	}
+	got, last := l.since(-1)
+	if len(got) != queryKeep || got[0].Seq != 5 || last != queryKeep+4 {
+		t.Fatalf("%d kept from %d, last %d", len(got), got[0].Seq, last)
+	}
+	if got, _ := l.since(queryKeep + 2); len(got) != 2 {
+		t.Fatalf("since: %d", len(got))
+	}
+	var nilLog *queryLog
+	nilLog.add(queryEntry{}) // the interceptor with no window
+}
+
 func TestTheAllModeSendsEveryNameThroughTheTunnel(t *testing.T) {
 	s := newDNSStand(t, true, nil)
 	_, as, _ := query(t, s.addr, "www.example.org.", dnsmessage.TypeA, false)
@@ -253,6 +306,9 @@ func TestAnUpstreamThatDoesNotAnswerIsSERVFAIL(t *testing.T) {
 	rc, _, _ := query(t, s.addr, "example.com.", dnsmessage.TypeA, false)
 	if rc != dnsmessage.RCodeServerFailure || time.Since(t0) > dnsTimeout+3*time.Second {
 		t.Fatalf("%v after %s", rc, time.Since(t0))
+	}
+	if e, _ := s.in.log.since(-1); len(e) != 1 || e[0].Via != viaTunnel || e[0].Err == "" {
+		t.Fatalf("logged %+v", e)
 	}
 	if len(s.fp.routes) != 0 {
 		t.Fatal("a route with no answer")
@@ -289,5 +345,17 @@ func TestAnswerAddrsFollowsCNAMEs(t *testing.T) {
 	got := answerAddrs(m)
 	if len(got) != 2 || got[1].addr.String() != "192.0.2.2" || got[0].ttl != 20*time.Second {
 		t.Fatalf("%v", got)
+	}
+}
+
+func TestListName(t *testing.T) {
+	for u, want := range map[string]string{
+		"https://example.com/geo/geosite/category-ai-!cn.srs": "category-ai-!cn",
+		"https://example.com/rules/youtube.srs?raw=1":         "youtube",
+		"https://example.com/list/":                           "list",
+	} {
+		if got := listName(u); got != want {
+			t.Errorf("%s: %q, want %q", u, got, want)
+		}
 	}
 }

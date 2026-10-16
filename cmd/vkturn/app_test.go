@@ -140,9 +140,9 @@ func TestListsFetchCacheAndMatch(t *testing.T) {
 		t.Fatalf("states %+v", st)
 	}
 	match, _ := l.matcher(urls, []string{"own.example.net"})
-	for n, want := range map[string]bool{"a.example.com": true, "exact.example.org": true, "x.exact.example.org": false, "own.example.net": true, "a.own.example.net": true, "example.net": false} {
-		if match(n) != want {
-			t.Errorf("%s: %v", n, !want)
+	for n, want := range map[string]string{"a.example.com": "ai", "exact.example.org": "ai", "x.exact.example.org": "", "own.example.net": "свой: own.example.net", "a.own.example.net": "свой: own.example.net", "example.net": ""} {
+		if got := match(n); got != want {
+			t.Errorf("%s: %q, want %q", n, got, want)
 		}
 	}
 	// Fresh: not fetched again; forced: fetched.
@@ -159,7 +159,7 @@ func TestListsFetchCacheAndMatch(t *testing.T) {
 	l2 := newLists(dir)
 	l2.client = srv.Client()
 	l2.load([]string{good})
-	if m, _ := l2.matcher([]string{good}, nil); !m("www.example.com") {
+	if m, _ := l2.matcher([]string{good}, nil); m("www.example.com") == "" {
 		t.Fatal("the cached copy was not read")
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, "*.srs"))

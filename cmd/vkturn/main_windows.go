@@ -10,6 +10,7 @@
 //	vkturn.exe tray                the tray icon alone (at logon)
 //	vkturn.exe service             the service (the Service Control Manager runs it)
 //	vkturn.exe install|uninstall   elevated; the window runs them through UAC
+//	vkturn.exe uninstall /quiet    no questions, the settings kept (/purge: removed too)
 package main
 
 import (

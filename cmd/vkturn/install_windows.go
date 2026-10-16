@@ -181,7 +181,65 @@ func install(args []string) error {
 	if err := shortcut(exe); err != nil {
 		return fmt.Errorf("ярлык: %w", err)
 	}
+	if err := registerUninstall(dst, exe); err != nil {
+		return fmt.Errorf("«Программы и компоненты»: %w", err)
+	}
 	return nil
+}
+
+// The entry of "Apps" / "Programs and Features". Its uninstall runs
+// unelevated from there and asks UAC itself (uninstall → elevate).
+const uninstallKey = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VKTurn`
+
+func registerUninstall(dst, exe string) error {
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, uninstallKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	var size uint64
+	for _, f := range shipped {
+		if fi, err := os.Stat(filepath.Join(dst, f)); err == nil {
+			size += uint64(fi.Size())
+		}
+	}
+	for _, e := range []error{
+		k.SetStringValue("DisplayName", displayName),
+		k.SetStringValue("DisplayVersion", version),
+		k.SetStringValue("Publisher", displayName),
+		k.SetStringValue("DisplayIcon", exe),
+		k.SetStringValue("InstallLocation", dst),
+		k.SetStringValue("UninstallString", fmt.Sprintf(`"%s" uninstall`, exe)),
+		k.SetStringValue("QuietUninstallString", fmt.Sprintf(`"%s" uninstall /quiet`, exe)),
+		k.SetDWordValue("NoModify", 1),
+		k.SetDWordValue("NoRepair", 1),
+		k.SetDWordValue("EstimatedSize", uint32(size>>10)),
+	} {
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// forgetTrays takes the tray's logon entry (autostartTray) away from every
+// user whose profile is loaded: the elevated uninstall's HKCU may be an
+// administrator's, not the user's who installed.
+func forgetTrays() {
+	users, err := registry.OpenKey(registry.USERS, "", registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return
+	}
+	defer users.Close()
+	sids, _ := users.ReadSubKeyNames(-1)
+	for _, sid := range sids {
+		k, err := registry.OpenKey(registry.USERS, sid+`\SOFTWARE\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE)
+		if err != nil {
+			continue
+		}
+		_ = k.DeleteValue(displayName)
+		k.Close()
+	}
 }
 
 func stopService(m *mgr.Mgr) {
@@ -357,9 +415,20 @@ func powershell() string {
 	return filepath.Join(sys, `WindowsPowerShell\v1.0\powershell.exe`)
 }
 
+// uninstall: "/quiet" (QuietUninstallString, winget, scripts) asks nothing
+// and says nothing, and keeps the settings unless "/purge" is given too.
 func uninstall(args []string) error {
+	var quiet, purge bool
+	for _, a := range args {
+		switch strings.ToLower(strings.TrimLeft(a, "-/")) {
+		case "quiet", "q", "s", "silent":
+			quiet = true
+		case "purge":
+			purge = true
+		}
+	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
-		return elevate("uninstall")
+		return elevate(strings.Join(append([]string{"uninstall"}, args...), " "))
 	}
 	m, err := mgr.Connect()
 	if err != nil {
@@ -372,6 +441,14 @@ func uninstall(args []string) error {
 		s.Close()
 	}
 	(&winPlatform{}).clearDNSPolicy()
+	(&winPlatform{}).clearStaleRoutes()
+	// The trays: running, they hold the folder (the PC, 2026-10-16: the
+	// folder stayed); at logon, they would start a file that is gone.
+	if dst, err := installDir(); err == nil {
+		stopOthers(filepath.Join(dst, "vkturn.exe"))
+	}
+	forgetTrays()
+	_ = registry.DeleteKey(registry.LOCAL_MACHINE, uninstallKey)
 	if lnk, err := startMenu(); err == nil {
 		os.Remove(lnk)
 	}
@@ -380,7 +457,7 @@ func uninstall(args []string) error {
 		_ = registry.DeleteKey(registry.LOCAL_MACHINE, `SOFTWARE\Classes\`+k)
 	}
 	if data, err := dataDir(); err == nil {
-		if askYesNo("Удалить и настройки VK TURN (ключи, ссылки, списки)?") {
+		if purge || !quiet && askYesNo("Удалить и настройки VK TURN (ключи, ссылки, списки)?") {
 			os.RemoveAll(data)
 		}
 	}
@@ -388,12 +465,18 @@ func uninstall(args []string) error {
 	// after it exits.
 	if dst, err := installDir(); err == nil && strings.EqualFold(filepath.Clean(exeDir()), filepath.Clean(dst)) {
 		sys, _ := windows.GetSystemDirectory()
-		cmd := exec.Command(filepath.Join(sys, "cmd.exe"), "/c", "ping -n 3 127.0.0.1 >nul & rmdir /s /q \"%VKTURN_DIR%\"")
-		cmd.Env = append(os.Environ(), "VKTURN_DIR="+dst)
+		cmd := exec.Command(filepath.Join(sys, "cmd.exe"))
 		(&winPlatform{}).prepareCmd(cmd)
+		// The command line as cmd.exe reads it: Go would quote an argument
+		// with \" — not cmd's escape, and rmdir got `\"C:\...\"`, failed
+		// with "the syntax is incorrect" and left the folder (the PC,
+		// 2026-10-16, every uninstall until then).
+		cmd.SysProcAttr.CmdLine = `cmd.exe /c ping -n 3 127.0.0.1 >nul & rmdir /s /q "` + dst + `"`
 		_ = cmd.Start()
 	}
-	msgBox("VK TURN удалён.", windows.MB_ICONINFORMATION)
+	if !quiet {
+		msgBox("VK TURN удалён.", windows.MB_ICONINFORMATION)
+	}
 	return nil
 }
 

@@ -76,7 +76,10 @@ func hostRoute(idx int, dst, gw netip.Addr) windows.MibIpForwardRow2 {
 	put4(&row.DestinationPrefix.Prefix, dst)
 	row.DestinationPrefix.PrefixLength = 32
 	put4(&row.NextHop, gw)
-	row.Metric = 0
+	// The app's mark for its routes through the gateway (cmd/vkturn,
+	// ourGatewayMetric): a daemon killed outright leaves these, and the
+	// service's next start removes what carries it.
+	row.Metric = 47
 	row.Protocol = windows.MIB_IPPROTO_NETMGMT
 	return row
 }

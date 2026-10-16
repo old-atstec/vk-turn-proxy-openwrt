@@ -68,6 +68,7 @@ type platform interface {
 	delRoute(idx int, p netip.Prefix) error
 	addRouteVia(idx int, p netip.Prefix, gw netip.Addr) error // the physical network's
 	delRouteVia(idx int, p netip.Prefix, gw netip.Addr) error
+	clearStaleRoutes() int // the gateway routes a killed run left, ours and the daemon's
 	setDNSPolicy(server netip.Addr) error
 	clearDNSPolicy() error
 	flushDNS()
@@ -130,12 +131,17 @@ func newTunnel(plat platform, dirs Dirs, daemon string, lg *logRing) *tunnel {
 func (t *tunnel) logf(format string, args ...any) { t.log.add("app: " + fmt.Sprintf(format, args...)) }
 
 // cleanStale undoes what a service that died left: the DNS policy points at
-// a listener that is gone, and every lookup of the computer with it.
+// a listener that is gone, and every lookup of the computer with it; the
+// routes through the gateway point at it on another network (the PC,
+// 2026-10-16: 24 of them after taskkill).
 func (t *tunnel) cleanStale() {
 	if err := t.plat.clearDNSPolicy(); err != nil {
 		t.logf("DNS policy: %v", err)
 	}
 	t.plat.flushDNS()
+	if n := t.plat.clearStaleRoutes(); n > 0 {
+		t.logf("%d route(s) through the gateway left by the last run — removed", n)
+	}
 }
 
 func (t *tunnel) Settings() Settings {

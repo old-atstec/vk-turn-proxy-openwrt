@@ -45,6 +45,14 @@ func (f *fakePlatform) addRouteVia(idx int, p netip.Prefix, gw netip.Addr) error
 	return nil
 }
 
+func (f *fakePlatform) clearStaleRoutes() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := len(f.via)
+	f.via = map[netip.Prefix]string{}
+	return n
+}
+
 func (f *fakePlatform) delRouteVia(idx int, p netip.Prefix, gw netip.Addr) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

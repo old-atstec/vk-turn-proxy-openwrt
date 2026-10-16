@@ -31,6 +31,7 @@ var (
 	_ = [1]int{}[unsafe.Offsetof(windows.MibUnicastIpAddressRow{}.OnLinkPrefixLength)-60]
 	_ = [1]int{}[unsafe.Offsetof(windows.MibIpInterfaceRow{}.Metric)-148]
 	_ = [1]int{}[unsafe.Offsetof(windows.MibIpInterfaceRow{}.NlMtu)-152]
+	_ = [1]int{}[unsafe.Offsetof(mibIpForwardTable2{}.Table)-8]
 )
 
 var (
@@ -42,6 +43,8 @@ var (
 	procCreateUnicastIpAddressEntry     = iphlpapi.NewProc("CreateUnicastIpAddressEntry")
 	procDeleteUnicastIpAddressEntry     = iphlpapi.NewProc("DeleteUnicastIpAddressEntry")
 	procGetUnicastIpAddressTable        = iphlpapi.NewProc("GetUnicastIpAddressTable")
+	procGetIpForwardTable2              = iphlpapi.NewProc("GetIpForwardTable2")
+	procFreeMibTable                    = iphlpapi.NewProc("FreeMibTable")
 	procGetIpInterfaceEntry             = iphlpapi.NewProc("GetIpInterfaceEntry")
 	procSetIpInterfaceEntry             = iphlpapi.NewProc("SetIpInterfaceEntry")
 
@@ -67,6 +70,14 @@ const (
 	// 0: the adapter's 0.0.0.0/0 ("all traffic") must win over the physical
 	// one, whose automatic metric is 5 and up (a wired 5GbE card gets 5).
 	tunMetric = 0
+	// ourGatewayMetric marks the routes through the physical gateway — the
+	// local networks past "all traffic" (here) and the daemon's pinned
+	// remotes (cmd/vk-turn-proxyd/pin_windows.go, the same number). A
+	// service or daemon killed outright leaves them; the next service start
+	// knows them by it (clearStaleRoutes). No route of anyone else's is
+	// likely to carry it, and among host and private prefixes the metric
+	// decides nothing.
+	ourGatewayMetric = 47
 )
 
 type winPlatform struct {
@@ -265,15 +276,17 @@ func routeRow(idx int, pfx netip.Prefix, via netip.Addr) windows.MibIpForwardRow
 	row.InterfaceIndex = uint32(idx)
 	putAddr(&row.DestinationPrefix.Prefix, pfx.Masked().Addr())
 	row.DestinationPrefix.PrefixLength = uint8(pfx.Bits())
+	row.Metric = 0
 	if !via.IsValid() {
 		if pfx.Addr().Is4() {
 			via = netip.IPv4Unspecified()
 		} else {
 			via = netip.IPv6Unspecified()
 		}
+	} else {
+		row.Metric = ourGatewayMetric
 	}
 	putAddr(&row.NextHop, via)
-	row.Metric = 0
 	row.Protocol = windows.MIB_IPPROTO_NETMGMT
 	return row
 }
@@ -284,6 +297,31 @@ func (p *winPlatform) addRoute(idx int, pfx netip.Prefix) error {
 
 func (p *winPlatform) delRoute(idx int, pfx netip.Prefix) error {
 	return p.delRouteVia(idx, pfx, netip.Addr{})
+}
+
+type mibIpForwardTable2 struct {
+	NumEntries uint32
+	Table      [1]windows.MibIpForwardRow2
+}
+
+// clearStaleRoutes removes the gateway routes a killed service or daemon
+// left (ourGatewayMetric) and says how many.
+func (p *winPlatform) clearStaleRoutes() int {
+	var tbl *mibIpForwardTable2
+	if err := ipcall(procGetIpForwardTable2, windows.AF_INET, uintptr(unsafe.Pointer(&tbl))); err != nil || tbl == nil {
+		return 0
+	}
+	defer procFreeMibTable.Call(uintptr(unsafe.Pointer(tbl)))
+	n := 0
+	for _, row := range unsafe.Slice(&tbl.Table[0], tbl.NumEntries) {
+		if row.Metric != ourGatewayMetric || row.Protocol != windows.MIB_IPPROTO_NETMGMT || row.DestinationPrefix.PrefixLength == 0 {
+			continue
+		}
+		if ipcall(procDeleteIpForwardEntry2, uintptr(unsafe.Pointer(&row))) == nil {
+			n++
+		}
+	}
+	return n
 }
 
 func (p *winPlatform) addRouteVia(idx int, pfx netip.Prefix, via netip.Addr) error {

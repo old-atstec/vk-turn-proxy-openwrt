@@ -38,7 +38,7 @@
 ## Команды
 
 ```sh
-go test -count=1 -timeout=10m ./cmd/... ./pkg/... ./tools/hygiene/   # перед каждым коммитом
+go test -count=1 -timeout=10m ./cmd/... ./pkg/... ./tools/hygiene/ ./tools/winicon/   # перед каждым коммитом
 tools/test.sh                                                       # полный прогон (race, slow-тесты, сборка под 4 архитектуры)
 openwrt/package-native.sh                                           # apk для aarch64_generic за секунды
 ARCH=mipsel_24kc openwrt/package-native.sh                          # другая архитектура

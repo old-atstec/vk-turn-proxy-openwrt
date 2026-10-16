@@ -30,7 +30,7 @@ windows/build.sh     # windows/out/vkturn-<ver>-windows-amd64.zip + SHA256SUMS
   `e5da8447…dafce`. Кэш — `windows/.cache/` (в .gitignore). **Грабли:** из этой сети соединение с
   wintun.net замирает после ~16 КБ — скрипт качает 15-секундными соединениями с докачкой (`-C -`);
   никогда не запускать две загрузки в один файл (так однажды получился битый zip — его поймал хэш).
-- Перед выпуском: `go test -count=1 ./cmd/... ./pkg/... ./tools/hygiene/` и
+- Перед выпуском: `go test -count=1 ./cmd/... ./pkg/... ./tools/hygiene/ ./tools/winicon/` и
   `for p in ./cmd/vkturn ./cmd/vk-turn-proxyd ./pkg/proxy; do GOOS=windows go vet $p; done`
   (то же делает `tools/test.sh`).
 
@@ -84,4 +84,4 @@ windows/build.sh     # windows/out/vkturn-<ver>-windows-amd64.zip + SHA256SUMS
 docs/windows-testing.md): «по доменам» и «весь трафик» работают, сбой сервиса и удаление чистые,
 приложение есть в «Параметры → Приложения». Не проверено: восстановление после сна (Wi-Fi этого
 ноутбука после сна отваливается), Wi-Fi ↔ кабель, туннель до входа в Windows, снятие автозапуска трея
-удалением на настоящем HKCU, Firefox/Chrome DoH, полные 5 минут «весь трафик». Значка у exe нет.
+удалением на настоящем HKCU, Firefox/Chrome DoH, полные 5 минут «весь трафик».

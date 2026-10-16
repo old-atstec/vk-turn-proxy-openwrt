@@ -108,7 +108,7 @@ ssh root@<router> 'apk add --allow-untrusted /tmp/vk-turn-proxy-*.apk /tmp/luci-
 git remote add upstream https://github.com/anton48/vk-turn-proxy-ios.git
 git fetch upstream
 git merge upstream/main     # конфликты — в iOS/консоли (удалены у нас: git rm) и в перечисленных файлах
-go test ./cmd/... ./pkg/... ./tools/hygiene/
+go test ./cmd/... ./pkg/... ./tools/hygiene/ ./tools/winicon/
 ```
 
 ## Распространение (не сделано, варианты)

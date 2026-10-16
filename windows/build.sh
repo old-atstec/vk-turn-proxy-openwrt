@@ -61,6 +61,9 @@ echo "== vk-turn-proxyd.exe"
 	-ldflags "-s -w -X main.version=windows-$version -X main.commit=$commit" \
 	-o "$stage/vk-turn-proxyd.exe" ./cmd/vk-turn-proxyd)
 echo "== vkturn.exe"
+# The icon: a COFF .rsrc object written by our own tool, linked in as a .syso
+# (not in git; the same mark, the same bytes).
+(cd "$root" && GOFLAGS=-mod=readonly go run ./tools/winicon -o cmd/vkturn/rsrc_windows_amd64.syso)
 (cd "$root" && env "${common[@]}" go build -trimpath \
 	-ldflags "-s -w -H windowsgui -X main.version=$version -X main.commit=$commit" \
 	-o "$stage/vkturn.exe" ./cmd/vkturn)

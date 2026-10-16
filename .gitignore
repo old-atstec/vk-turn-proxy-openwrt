@@ -46,3 +46,6 @@ iphone.tcpdump.sh
 
 # OpenWrt package builds
 openwrt/out/
+
+# The Windows exe icon, written by tools/winicon at build time (windows/build.sh).
+cmd/vkturn/*.syso

@@ -12,12 +12,9 @@ package main
 // messages, Shell_NotifyIconW, a popup menu.
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"image"
 	"image/color"
-	"image/png"
 	"net/http"
 	"runtime"
 	"sync/atomic"
@@ -25,6 +22,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/cacggghp/vk-turn-proxy/cmd/vkturn/art"
 )
 
 var (
@@ -202,7 +201,7 @@ func (t *tray) create() error {
 	for phase, c := range map[string]color.RGBA{
 		"":         {0x8a, 0x8f, 0x98, 0xff},
 		"starting": {0xe0, 0x9a, 0x1f, 0xff},
-		"running":  {0x22, 0xa8, 0x5a, 0xff},
+		"running":  art.Connected,
 	} {
 		t.icons[phase] = makeIcon(c)
 	}
@@ -367,26 +366,10 @@ func (t *tray) syncAutostart() {
 	}
 }
 
-// makeIcon: a filled disc with a white ring — drawn here, as PNG, which
-// CreateIconFromResourceEx takes (no resource file in the exe).
+// makeIcon: the mark (art.Disc) in the phase's colour, as PNG, which
+// CreateIconFromResourceEx takes.
 func makeIcon(c color.RGBA) windows.Handle {
-	const n = 32
-	img := image.NewRGBA(image.Rect(0, 0, n, n))
-	for y := 0; y < n; y++ {
-		for x := 0; x < n; x++ {
-			dx, dy := float64(x)-15.5, float64(y)-15.5
-			d := dx*dx + dy*dy
-			switch {
-			case d <= 15.5*15.5 && (d >= 9*9 || d <= 5*5):
-				img.SetRGBA(x, y, c)
-			case d <= 9*9:
-				img.SetRGBA(x, y, color.RGBA{0xff, 0xff, 0xff, 0xff})
-			}
-		}
-	}
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	b := buf.Bytes()
+	b := art.PNG(32, c)
 	h, _, _ := procCreateIconFromResourceEx.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 1, 0x00030000, 0, 0, 0)
 	return windows.Handle(h)
 }
